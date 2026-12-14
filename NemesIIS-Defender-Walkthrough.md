@@ -1,6 +1,6 @@
 # NemesIIS (CVE-2026-142748) and Microsoft Defender: A Walkthrough
 
-*My study notes on how Defender helps at each stage of handling NemesIIS. Last checked: December 13, 2026.*
+*My study notes on how Defender helps at each stage of handling NemesIIS.* Goal of this doc to understand how defender helps for this vulnerability.
 
 ---
 
@@ -10,7 +10,7 @@ In plain terms, NemesIIS is a remote code execution bug in **classic ASP.NET on 
 
 The important part is that the attacker doesn't need to log in first. It's **pre-authentication**, so no account is needed and no user has to click anything.
 
-So how does it actually work? It isn't a memory-corruption bug. It's a **code injection** flaw (CWE-94) in ASP.NET's *dynamic compilation* pipeline. When ASP.NET compiles a page on the fly, it builds source code. The attacker puts crafted characters into the **request path**, and those characters break out of a comment in the generated source. That turns the attacker's text into real code, which ASP.NET compiles and runs. Because it's pure logic rather than memory corruption, the exploit is reliable.
+So how does it actually work?. It's a **code injection** flaw (CWE-94) in ASP.NET's *dynamic compilation* pipeline. When ASP.NET compiles a page on the fly, it builds source code. The attacker puts crafted characters into the **request path**, and those characters break out of a comment in the generated source. That turns the attacker's text into real code, which ASP.NET compiles and runs. Because it's pure logic rather than memory corruption, the exploit is reliable.
 
 Here's who is affected and who isn't:
 - **Affected:** IIS + classic ASP.NET on .NET Framework, on Windows Server versions going back to **Server 2012**.
@@ -28,7 +28,7 @@ And the timeline moved fast:
 
 ---
 
-## 2. Why is it scored 9.8?
+## 2. Why is it scored 9.8 (CVSS)?
 
 9.8 sounds scary, so it's worth seeing where the number comes from. It's CVSS v3.1, with this vector:
 
@@ -36,7 +36,7 @@ And the timeline moved fast:
 CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H
 ```
 
-There are eight base metrics, and it helps to group them as "how easy is the attack?" and "how bad is the result?"
+CVSS has eight base metrics, and addressing two dimensions 1. "how easy is the attack?" and 2. "how bad is the result?"
 
 **Exploitability: how easy is it to attack?**
 
@@ -60,13 +60,12 @@ The short version: low complexity, no login, no clicks, reachable from the inter
 
 ---
 
-## 3. The security framing: CIA and the defence lifecycle
+## 3. The security mental model: CIA and the defence lifecycle
 
-Before getting into Defender, it helps to frame this as a security problem. Two frameworks are useful here.
 
-The **CIA triad** is **Confidentiality, Integrity and Availability**. NemesIIS hits all three as "High", which you can see in the CVSS table above.
+ **CIA triad** (**Confidentiality, Integrity and Availability**). Security is all about three things: confidentiality, integrity, and availability. Everything else, from patching and hunting to isolating and recovering, is just the way we keep those three intact
 
-On the operations side, the functions are **Govern, Identify (Posture), Protect, Detect, Respond and Recover**. The key idea is simple: **you can't protect or detect anything on systems you don't know you have.** That's why Identify, or knowing your posture, comes before everything else.
+***Denfence Lifecycle*** On the operations side, the functions are **Govern, Identify (Posture), Protect, Detect, Respond and Recover**. The key idea is simple: **you can't protect or detect anything on systems you don't know you have.** That's why Identify, or knowing your posture, comes before everything else.
 
 Here's how each function maps to Defender for NemesIIS:
 
@@ -99,7 +98,7 @@ DeviceTvmSoftwareInventory
 | where SoftwareName has_any ("net_framework", ".net framework")
 ```
 
-> These TVM tables are **snapshots, not event streams**, so they're good for reports and hunting. They can't be used for custom detection rules.
+> These TVM tables are **snapshots, not event streams**, so they're good for reports and hunting.
 
 ### Ranking IIS servers by risk
 
@@ -199,8 +198,8 @@ I've also been thinking about cases where a WAF wouldn't help. These are my own 
 
 ### Defender Antivirus and endpoint hardening
 
-Microsoft also added Defender Antivirus detections for this attack. A couple of corrections to my earlier thinking:
-- Defender Antivirus is **not only signature-based**. Microsoft says it moved away from a purely static signature engine back in 2015. It also uses **behaviour monitoring, cloud-delivered protection and machine learning**, both on the device and in the cloud. So it has *some* chance against variants, not just exact matches.
+Microsoft also added Defender Antivirus detections for this attack.:
+- Defender Antivirus is **not only signature-based**. Microsoft moved away from a purely static signature engine back in 2015. It also uses **behaviour monitoring, cloud-delivered protection and machine learning**, both on the device and in the cloud. So it has *some* chance against variants of attacks, not just exact matches.
 - Still, AV is a backstop. **Patching is the fix.**
 - The blog doesn't name specific AV detections. Instead it recommends:
   - **ASR rules**
@@ -218,26 +217,11 @@ If a server was hit before patching, Defender for Endpoint would probably alert,
 
 There's also a nice fingerprint of the exploit itself, from Huntress: **each request that reaches the compiler makes the IIS worker start `vbc.exe` (the VB compiler) twice.** Normal VB sites compile too, so that's "hunt first, baseline, then alert", not an instant alert.
 
-So why hunt if alerts exist? Because SecOps wants to *prove* whether a server was exploited and what happened next, rather than just trust an alert. The blog organizes its hunting pack like this:
-
-| # | Query | How to use it |
-|---|---|---|
-| 01–03 | TVM exposed devices, .NET inventory, IIS servers ranked | Report only |
-| 10 | Suspicious child processes of `w3wp.exe` | Custom detection candidate (noisy, so tune exclusions) |
-| 11 | `vbc.exe` compiles | Hunt first |
-| 12 | File artifacts | Custom detection candidate |
-| 13 | New `App_Web_*` DLLs | Hunt / baseline |
-| 14 | Machine key discovery | Custom detection (**high fidelity**) |
-| 15 | Exploit command markers | Custom detection (keep the `w3wp.exe` filter) |
-| 16–17 | Scheduled tasks, Startup folder | Custom detection |
-| 18 | Defender exclusion added | Two rules: command line and registry |
-| 20–22 | IOC hashes, IOC network, Huntress CSV | Hunting only (IPs change fast) |
-
-> **Rules for turning a hunt into a custom detection:** query a single table, use no joins, unions or comments, and remove the `ago()` filter (the rule's schedule sets the time window).
+So why hunt if alerts exist? Because SecOps wants to *prove* whether a server was exploited and what happened next, rather than just trust an alert.
 
 ### How hunting works
 
-Hunting is really just asking questions of the telemetry Defender for Endpoint collects. Each table records one kind of activity on the device, and each one answers a different question about the attack:
+Hunting is really just asking questions of the telemetry Defender for Endpoint collects. Each table records one kind of activity on the device, and each one answers a different question about the attack: Goal is not to understand every query, key takeaway should: highlevel idea of how hunting works.
 
 | Table | What it records | Question it answers for NemesIIS |
 |---|---|---|
